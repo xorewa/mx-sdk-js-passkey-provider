@@ -35,7 +35,7 @@ interface IPasskeyAccount {
 }
 
 interface ISignMessageParams {
-  message: string;
+  message: string | Uint8Array;
   address?: string;
   privateKey: string;
 }
@@ -70,6 +70,12 @@ export class PasskeyProvider {
     }
 
     return (this.abortController as AbortController).signal;
+  }
+
+  private assertNotCancelled(signal: AbortSignal) {
+    if (signal.aborted) {
+      throw new DOMException('Operation was cancelled', 'AbortError');
+    }
   }
 
   private resetAbortController() {
@@ -118,30 +124,33 @@ export class PasskeyProvider {
         );
       }
       const { token } = options;
+      const signal = this.getAbortSignal();
       await this.raceWithAbort(this.ensureConnected());
+      this.assertNotCancelled(signal);
 
       if (!this.keyPair?.privateKey || !this.keyPair?.publicKey) {
         throw new Error('Could not retrieve key pair.');
       }
 
-      this.account.address = this.keyPair.publicKey;
+      const account: IPasskeyAccount = { address: this.keyPair.publicKey };
 
       if (token) {
         const signedToken = await this.signMessageWithPrivateKey({
-          address: this.account.address,
-          message: `${this.account.address}${token}{}`,
+          address: account.address,
+          message: `${account.address}${token}{}`,
           privateKey: this.keyPair.privateKey
         });
 
+        this.assertNotCancelled(signal);
         if (!signedToken.signature) {
           throw new Error('Could not sign token');
         }
 
-        this.account.signature = Buffer.from(signedToken.signature).toString(
-          'hex'
-        );
+        account.signature = Buffer.from(signedToken.signature).toString('hex');
       }
 
+      this.assertNotCancelled(signal);
+      this.account = account;
       this.destroyKeyPair();
       this.resetAbortController();
       return {
@@ -149,6 +158,7 @@ export class PasskeyProvider {
         signature: this.account.signature
       };
     } catch (error) {
+      this.destroyKeyPair();
       this.resetAbortController();
       throw error;
     }
@@ -194,7 +204,7 @@ export class PasskeyProvider {
     // Import the PRF output as a CryptoKey
     const keyMaterial = await safeWindow.crypto.subtle.importKey(
       'raw', // format of the key material
-      prfOutput.buffer, // the key material
+      prfOutput, // the exact PRF bytes
       'HKDF', // HMAC-based Key Derivation Function
       false, // non-extractable
       ['deriveBits'] // keyUsages
@@ -253,6 +263,7 @@ export class PasskeyProvider {
     walletName: string;
     token?: string;
   }) {
+    this.destroyKeyPair();
     if (!this.config.extrasApiUrl) {
       throw new PasskeyServiceUrlNotSetError();
     }
@@ -299,14 +310,15 @@ export class PasskeyProvider {
         throw new DOMException('Operation was cancelled', 'AbortError');
       }
 
-      await this.setUserKeyPair(extensionResults);
+      this.keyPair = keyPairData;
       this.resetAbortController();
       return this.login({ token });
     } catch (error) {
       this.resetAbortController();
       this.handlePasskeyErrors({
         error,
-        operation: 'Passkey registration'
+        operation: 'Passkey registration',
+        cleanupFn: () => this.destroyKeyPair()
       });
     }
   }
@@ -371,12 +383,13 @@ export class PasskeyProvider {
         throw new DOMException('Operation was cancelled', 'AbortError');
       }
 
-      await this.setUserKeyPair(extensionResults);
+      this.keyPair = keyPairData;
     } catch (error) {
       this.resetAbortController();
       this.handlePasskeyErrors({
         error,
-        operation: 'Passkey authentication'
+        operation: 'Passkey authentication',
+        cleanupFn: () => this.destroyKeyPair()
       });
     }
   }
@@ -385,9 +398,17 @@ export class PasskeyProvider {
     const signal = this.getAbortSignal();
 
     const abortPromise = new Promise<never>((_, reject) => {
-      signal.addEventListener('abort', () => {
+      if (signal.aborted) {
         reject(new DOMException('Operation was cancelled', 'AbortError'));
-      });
+      } else {
+        signal.addEventListener(
+          'abort',
+          () => {
+            reject(new DOMException('Operation was cancelled', 'AbortError'));
+          },
+          { once: true }
+        );
+      }
     });
 
     return Promise.race([promise, abortPromise]);
@@ -447,6 +468,8 @@ export class PasskeyProvider {
     }
 
     try {
+      this.cancelAction();
+      this.destroyKeyPair();
       this.disconnect();
     } catch (error) {
       console.warn('Passkey origin url is already cleared!', error);
@@ -476,8 +499,6 @@ export class PasskeyProvider {
 
   async signTransaction(transaction: Transaction): Promise<Transaction> {
     try {
-      await this.raceWithAbort(this.ensureConnected());
-
       const signedTransactions = await this.signTransactions([transaction]);
 
       if (signedTransactions.length != 1) {
@@ -498,7 +519,9 @@ export class PasskeyProvider {
 
   async signTransactions(transactions: Transaction[]): Promise<Transaction[]> {
     try {
+      const signal = this.getAbortSignal();
       await this.raceWithAbort(this.ensureConnected());
+      this.assertNotCancelled(signal);
 
       const privateKey = this.keyPair?.privateKey;
 
@@ -509,12 +532,18 @@ export class PasskeyProvider {
       const signer = new UserSigner(UserSecretKey.fromString(privateKey));
       const transactionComputer = new TransactionComputer();
 
+      const signatures: Uint8Array[] = [];
       for (const transaction of transactions) {
         const bytesToSign =
           transactionComputer.computeBytesForSigning(transaction);
         const signature = await signer.sign(bytesToSign);
-        transaction.signature = new Uint8Array(signature);
+        this.assertNotCancelled(signal);
+        signatures.push(new Uint8Array(signature));
       }
+      this.assertNotCancelled(signal);
+      transactions.forEach((transaction, index) => {
+        transaction.signature = signatures[index];
+      });
 
       this.destroyKeyPair();
       this.resetAbortController();
@@ -531,20 +560,21 @@ export class PasskeyProvider {
 
   async signMessage(message: Message): Promise<Message> {
     try {
+      const signal = this.getAbortSignal();
       await this.raceWithAbort(this.ensureConnected());
+      this.assertNotCancelled(signal);
       const privateKey = this.keyPair?.privateKey;
 
       if (!privateKey) {
         throw new Error('Unable to sign message');
       }
 
-      const signedMessage = await this.signMessageWithPrivateKey({
-        message: message.data.toString(),
-        address: this.account.address,
-        privateKey
-      });
-
-      message.signature = signedMessage.signature;
+      const signer = new UserSigner(UserSecretKey.fromString(privateKey));
+      const messageComputer = new MessageComputer();
+      const bytes = messageComputer.computeBytesForSigning(message);
+      const signature = await signer.sign(bytes);
+      this.assertNotCancelled(signal);
+      message.signature = new Uint8Array(signature);
 
       this.destroyKeyPair();
       this.resetAbortController();
@@ -564,6 +594,7 @@ export class PasskeyProvider {
       this.abortController.abort();
       this.resetAbortController();
     }
+    this.destroyKeyPair();
 
     return true;
   }

@@ -1,0 +1,4 @@
+allowBuilds:
+  '@swc/core': true
+  keccak: true
+  protobufjs: false

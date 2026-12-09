@@ -157,7 +157,11 @@ export async function register(
   })) as PublicKeyCredential;
 
   if (options.debug) {
-    console.debug(credential);
+    console.debug({ id: credential?.id, type: credential?.type });
+  }
+
+  if (!credential) {
+    throw new DOMException('Passkey registration cancelled', 'NotAllowedError');
   }
 
   if (credential.authenticatorAttachment !== 'platform') {
@@ -307,7 +311,14 @@ export async function authenticate(
   })) as PublicKeyCredential;
 
   if (options.debug) {
-    console.debug(auth);
+    console.debug({ id: auth?.id, type: auth?.type });
+  }
+
+  if (!auth) {
+    throw new DOMException(
+      'Passkey authentication cancelled',
+      'NotAllowedError'
+    );
   }
 
   const response = auth.response as AuthenticatorAssertionResponse;

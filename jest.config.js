@@ -1,5 +1,8 @@
 module.exports = {
   verbose: true,
+  coverageThreshold: {
+    global: { statements: 91, branches: 90.1, functions: 91, lines: 91 }
+  },
   testEnvironment: 'jsdom',
   testTimeout: 10000,
   moduleDirectories: ['node_modules', 'src'],

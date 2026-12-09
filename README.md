@@ -26,3 +26,13 @@ In order to compile the library, run the following:
 npm install
 npm run compile
 ```
+
+## Xorewa development branch
+
+The SDK 16 candidate uses `@multiversx/sdk-core@16.1.0` in development
+and verifies its real transaction and message signatures. Existing WebAuthn
+PRF/HKDF derivation semantics are retained. Public credential responses use
+canonical unpadded base64url, and failed/cancelled operations clear derived
+key material. The fork's package is marked private until its owner approves
+a distribution release. The development CI runs compile, peer checks, lint,
+and tests only; it does not publish.
